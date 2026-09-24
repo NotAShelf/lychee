@@ -21,14 +21,17 @@ $ lychee path/to/directory/
 # View specific images
 $ lychee image1.png image2.png
 
-# Scan nested folders, disable wraparound, and set the initial size
-$ lychee --recursive --no-loop --width 1024 --height 768 path/to/directory/
+# Scan nested folders, disable wraparound, and choose the initial appearance
+$ lychee --recursive --no-loop --width 1024 --height 768 --background checks path/to/directory/
 ```
 
 Directories are sorted and hidden files are skipped. Changes to the displayed
 image are detected and reloaded. Only the current image and its neighbors stay
 cached. Use `--fullscreen` for fullscreen startup and `--slideshow SECONDS` to
 set the slideshow delay.
+
+Still images keep one display handle per cache entry; the checkered backdrop
+is reused while panning and zooming and rebuilt when the viewport size changes.
 
 ## Keybindings
 
@@ -60,6 +63,15 @@ set the slideshow delay.
 | `f`       | Flip horizontal       |
 | `Shift+F` | Flip vertical         |
 
+### Display
+
+| Key | Action                         |
+| --- | ------------------------------ |
+| `i` | Toggle image information       |
+| `b` | Cycle solid/checkered backdrop |
+| `a` | Toggle linear/nearest sampling |
+
+Use `--background checks` or `--background '#RRGGBB'` to choose the starting backdrop.
 
 ### Slideshow
 
@@ -91,7 +103,7 @@ set the slideshow delay.
 ## Supported Image Formats
 
 Lychee loads raster formats supported by the enabled [Image crate] decoders,
-including PNG, JPEG, WebP, TIFF, AVIF, BMP, QOI, and GIF. SVG is not
+including PNG, JPEG, WebP, TIFF, AVIF, BMP, QOI, and animated GIF. SVG is not
 decoded. Unsupported files are skipped during directory discovery; unreadable
 images are reported in the viewer.
 

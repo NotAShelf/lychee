@@ -30,6 +30,10 @@ pub struct Args {
     /// Initial window height in pixels.
     #[pound(long, default = "600", min = "1")]
     pub height: u32,
+
+    /// Background color (for example, #000000).
+    #[pound(long, default = "#000000")]
+    pub background: String,
 }
 
 #[cfg(test)]
@@ -51,6 +55,8 @@ mod tests {
             "1024",
             "--height",
             "768",
+            "--background",
+            "#123456",
             "--fullscreen",
             "--slideshow",
             "7",
@@ -63,6 +69,7 @@ mod tests {
         assert_eq!(custom.slideshow, 7);
         assert!(custom.recursive && custom.no_loop);
         assert_eq!((custom.width, custom.height), (1024, 768));
+        assert_eq!(custom.background, "#123456");
     }
 
     #[test]

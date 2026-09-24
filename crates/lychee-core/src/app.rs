@@ -2,12 +2,12 @@ use std::collections::HashMap;
 use std::fs;
 use std::time::SystemTime;
 
-use iced::widget::{column, container, row, text};
-use iced::{Element, Length, Point, Subscription, Task, event, keyboard, time, window};
+use iced::widget::{column, container, row, stack, text};
+use iced::{Color, Element, Length, Point, Subscription, Task, event, keyboard, time, window};
 use image::GenericImageView;
 use lychee_cli::{Args, Parse};
 use lychee_img::collect_paths;
-use lychee_widgets::ImageCanvas;
+use lychee_widgets::{Background, ImageCanvas};
 
 use crate::keybindings::handle_key_event;
 
@@ -31,6 +31,24 @@ fn file_stamp(path: &str) -> Option<FileStamp> {
     })
 }
 
+fn parse_background(value: &str) -> Result<Background, String> {
+    if value.eq_ignore_ascii_case("checks") || value.eq_ignore_ascii_case("checker") {
+        return Ok(Background::Checker);
+    }
+    let hex = value
+        .strip_prefix('#')
+        .ok_or("Background must be checks or #RRGGBB".to_owned())?;
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("Background must be checks or #RRGGBB".to_owned());
+    }
+    let channel = |range| u8::from_str_radix(&hex[range], 16).expect("validated hex color");
+    Ok(Background::Solid(Color::from_rgb8(
+        channel(0..2),
+        channel(2..4),
+        channel(4..6),
+    )))
+}
+
 #[derive(Debug, Clone)]
 pub enum Message {
     Next,
@@ -38,6 +56,9 @@ pub enum Message {
     GoToFirst,
     GoTo(usize),
     ToggleLoop,
+    ToggleInfo,
+    CycleBackground,
+    ToggleAntialias,
     PollFiles,
     Reload,
     GoToLast,
@@ -90,6 +111,10 @@ pub struct App {
     // Original image dimensions for fit-to-window calculation
     current_image_size: (u32, u32),
     loop_enabled: bool,
+    show_info: bool,
+    background: Background,
+    solid_background: Color,
+    antialias: bool,
     error: Option<String>,
     failed_images: HashMap<usize, String>,
     current_stamp: Option<FileStamp>,
@@ -102,6 +127,12 @@ impl App {
 
     pub fn with_args(args: Args) -> (Self, Task<Message>) {
         let paths = collect_paths(args.paths, args.recursive);
+        let background =
+            parse_background(&args.background).unwrap_or(Background::Solid(Color::BLACK));
+        let solid_background = match background {
+            Background::Solid(color) => color,
+            Background::Checker => Color::BLACK,
+        };
 
         let mut app = Self {
             paths,
@@ -124,7 +155,11 @@ impl App {
             window_size: (args.width, args.height),
             current_image_size: (0, 0),
             loop_enabled: !args.no_loop,
-            error: None,
+            show_info: false,
+            background,
+            solid_background,
+            antialias: true,
+            error: parse_background(&args.background).err(),
             failed_images: HashMap::new(),
             current_stamp: None,
         };
@@ -176,7 +211,9 @@ impl App {
                             Point::new(self.pan_offset.0, self.pan_offset.1),
                             self.minimum_scale(),
                             1.0 + self.scale_step,
-                        );
+                        )
+                        .background(self.background)
+                        .antialias(self.antialias);
                         canvas.into_element().map(|msg| match msg {
                             lychee_widgets::Message::PanTo(pan_offset) => {
                                 Message::CanvasPan(pan_offset)
@@ -199,6 +236,27 @@ impl App {
                     .into(),
                 }
             }
+        };
+
+        let image_content = if self.show_info && !self.paths.is_empty() {
+            let info = format!(
+                "{}  {} × {}  {}/{}  {}%",
+                self.paths[self.current],
+                self.current_image_size.0,
+                self.current_image_size.1,
+                self.current + 1,
+                self.paths.len(),
+                self.zoom_percent
+            );
+            stack![
+                image_content,
+                container(text(info))
+                    .padding(8)
+                    .style(container::rounded_box)
+            ]
+            .into()
+        } else {
+            image_content
         };
 
         column![image_content, self.render_statusbar()].into()
@@ -484,6 +542,21 @@ impl App {
                 self.loop_enabled = !self.loop_enabled;
                 Task::none()
             }
+            Message::ToggleInfo => {
+                self.show_info = !self.show_info;
+                Task::none()
+            }
+            Message::CycleBackground => {
+                self.background = match self.background {
+                    Background::Checker => Background::Solid(self.solid_background),
+                    Background::Solid(_) => Background::Checker,
+                };
+                Task::none()
+            }
+            Message::ToggleAntialias => {
+                self.antialias = !self.antialias;
+                Task::none()
+            }
             Message::PollFiles => {
                 if let Some(path) = self.paths.get(self.current)
                     && file_stamp(path) != self.current_stamp
@@ -608,6 +681,9 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use iced::Color;
+    use lychee_widgets::Background;
+
     use super::{App, Message};
 
     fn app_with_image(image_size: (u32, u32)) -> App {
@@ -632,6 +708,10 @@ mod tests {
             window_size: (800, 600),
             current_image_size: image_size,
             loop_enabled: true,
+            show_info: false,
+            background: Background::Checker,
+            solid_background: Color::BLACK,
+            antialias: true,
             error: None,
             failed_images: HashMap::new(),
             current_stamp: None,

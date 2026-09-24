@@ -1,8 +1,15 @@
 use iced::mouse::{self, Cursor, Interaction};
 use iced::widget::canvas::{self, Canvas, Geometry};
-use iced::widget::image::Handle;
-use iced::{Element, Length, Point, Rectangle, Renderer, Size, Theme, Vector};
-use iced_graphics::geometry::Image as GraphicsImage;
+use iced::widget::image::{FilterMethod, Handle};
+use iced::{Color, Element, Length, Point, Rectangle, Renderer, Size, Theme, Vector};
+use iced_graphics::core::image::Image;
+
+/// Background shown through transparent pixels and around the image.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Background {
+    Checker,
+    Solid(Color),
+}
 
 /// A complete view update. Offsets are screen pixels relative to the viewport
 /// centre; keeping them in screen space makes dragging and zooming compose
@@ -16,6 +23,7 @@ pub enum Message {
 #[derive(Debug, Default)]
 pub struct CanvasInteraction {
     dragging: Option<Drag>,
+    checker: canvas::Cache<Renderer>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -37,6 +45,8 @@ pub struct ImageCanvas {
     min_scale: f32,
     max_scale: f32,
     zoom_step: f32,
+    background: Background,
+    antialias: bool,
 }
 
 impl ImageCanvas {
@@ -57,7 +67,19 @@ impl ImageCanvas {
             min_scale,
             max_scale: 100.0,
             zoom_step,
+            background: Background::Solid(Color::BLACK),
+            antialias: true,
         }
+    }
+
+    pub fn background(mut self, background: Background) -> Self {
+        self.background = background;
+        self
+    }
+
+    pub fn antialias(mut self, antialias: bool) -> Self {
+        self.antialias = antialias;
+        self
     }
 
     pub fn into_element(self) -> Element<'static, Message> {
@@ -182,15 +204,42 @@ impl canvas::Program<Message> for ImageCanvas {
 
     fn draw(
         &self,
-        _state: &CanvasInteraction,
+        state: &CanvasInteraction,
         renderer: &Renderer,
         _theme: &Theme,
         bounds: Rectangle,
         _cursor: Cursor,
     ) -> Vec<Geometry> {
-        // Do not cache this geometry: panning and zooming deliberately change
-        // the transform on every pointer event.
+        // The checkerboard depends only on viewport size; the image transform
+        // changes on every pan and zoom, so only cache the background.
+        let checker = if self.background == Background::Checker {
+            Some(state.checker.draw(renderer, bounds.size(), |frame| {
+                const TILE: f32 = 24.0;
+                frame.fill_rectangle(
+                    Point::ORIGIN,
+                    bounds.size(),
+                    Color::from_rgb8(200, 200, 200),
+                );
+                for row in 0..(bounds.height / TILE).ceil() as u32 {
+                    for col in 0..(bounds.width / TILE).ceil() as u32 {
+                        if (row + col) % 2 == 0 {
+                            let origin = Point::new(col as f32 * TILE, row as f32 * TILE);
+                            let size = Size::new(
+                                TILE.min(bounds.width - origin.x),
+                                TILE.min(bounds.height - origin.y),
+                            );
+                            frame.fill_rectangle(origin, size, Color::from_rgb8(150, 150, 150));
+                        }
+                    }
+                }
+            }))
+        } else {
+            None
+        };
         let mut frame = canvas::Frame::new(renderer, bounds.size());
+        if let Background::Solid(color) = self.background {
+            frame.fill_rectangle(Point::ORIGIN, bounds.size(), color);
+        }
         frame.with_save(|frame| {
             frame.translate(Vector::new(
                 bounds.width / 2.0 + self.pan_offset.x,
@@ -203,10 +252,19 @@ impl canvas::Program<Message> for ImageCanvas {
             ));
             frame.draw_image(
                 Rectangle::new(Point::ORIGIN, self.image_size),
-                GraphicsImage::new(&self.handle),
+                Image::new(&self.handle).filter_method(if self.antialias {
+                    FilterMethod::Linear
+                } else {
+                    FilterMethod::Nearest
+                }),
             );
         });
-        vec![frame.into_geometry()]
+        let image = frame.into_geometry();
+        if let Some(checker) = checker {
+            vec![checker, image]
+        } else {
+            vec![image]
+        }
     }
 
     fn mouse_interaction(

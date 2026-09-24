@@ -1,3 +1,3 @@
 mod canvas;
 
-pub use canvas::{ImageCanvas, Message};
+pub use canvas::{Background, ImageCanvas, Message};
