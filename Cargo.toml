@@ -1,23 +1,31 @@
 [workspace]
 resolver = "3"
-members = ["lychee", "crates/*"]
+members  = ["lychee", "crates/*"]
 
 [workspace.package]
 version = "1.0.0"
 edition = "2024"
+license = "MPL-2.0"
 
 [workspace.dependencies]
+lychee-cli     = { path = "./crates/lychee-cli", version = "1.0.0" }
+lychee-img     = { path = "./crates/lychee-img", version = "1.0.0" }
+lychee-core    = { path = "./crates/lychee-core", version = "1.0.0" }
+lychee-widgets = { path = "./crates/lychee-widgets", version = "1.0.0" }
+
 pound = "0.1.6"
 iced = { version = "0.14.0", features = ["image", "wayland", "smol", "canvas"] }
 iced_graphics = "0.14.0"
-image = "0.25.10"
+image         = "0.25.10"
 
-lychee-cli = { path = "./crates/lychee-cli" }
-lychee-img = { path = "./crates/lychee-img" }
-lychee-core = { path = "./crates/lychee-core" }
-lychee-widgets = { path = "./crates/lychee-widgets" }
+[profile.dev]
+opt-level = 0
+panic     = "unwind"
+
+[profile.dev.package."*"]
+opt-level = 3
 
 [profile.release]
-lto = true
+lto           = "thin"
 codegen-units = 1
-strip = true
+strip         = true
