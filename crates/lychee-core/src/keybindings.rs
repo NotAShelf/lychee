@@ -15,6 +15,7 @@ pub fn handle_key_event(
                 "R" => return Some(Message::RotateCCW),
                 "F" => return Some(Message::FlipVertical),
                 "L" => return Some(Message::ToggleLoop),
+                "P" => return Some(Message::ToggleAnimation),
                 "0" => return Some(Message::ResetTransform),
                 _ => {}
             }
@@ -55,6 +56,7 @@ pub fn handle_key_event(
             "b" => Some(Message::CycleBackground),
             "a" => Some(Message::ToggleAntialias),
             "o" => Some(Message::ZoomOut),
+            "." => Some(Message::NextFrame),
             "h" => Some(Message::Prev),
             "l" => Some(Message::Next),
             _ => None,

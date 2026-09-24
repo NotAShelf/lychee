@@ -23,12 +23,13 @@ $ lychee image1.png image2.png
 
 # Scan nested folders, disable wraparound, and choose the initial appearance
 $ lychee --recursive --no-loop --width 1024 --height 768 --background checks path/to/directory/
+
 ```
 
-Directories are sorted and hidden files are skipped. Changes to the displayed
-image are detected and reloaded. Only the current image and its neighbors stay
-cached. Use `--fullscreen` for fullscreen startup and `--slideshow SECONDS` to
-set the slideshow delay.
+Directories are sorted and hidden files are skipped. GIF animations play automatically;
+changes to the displayed image are detected and reloaded. Only the current image
+and its neighbors stay cached. Use `--fullscreen` for fullscreen startup and
+`--slideshow SECONDS` to set the slideshow delay.
 
 Still images keep one display handle per cache entry; the checkered backdrop
 is reused while panning and zooming and rebuilt when the viewport size changes.
@@ -81,6 +82,7 @@ Use `--background checks` or `--background '#RRGGBB'` to choose the starting bac
 | `t`     | Increase slideshow delay by 1s |
 | `T`     | Decrease slideshow delay by 1s |
 
+`P` pauses or resumes GIF playback; `.` advances one animation frame.
 
 ### Window
 

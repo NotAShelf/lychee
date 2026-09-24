@@ -1,5 +1,41 @@
 use std::collections::HashSet;
+use std::fs::File;
+use std::io::BufReader;
 use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
+
+use image::{AnimationDecoder, ImageResult, RgbaImage};
+
+pub struct ImageFrame {
+    pub image: RgbaImage,
+    pub delay: Duration,
+}
+
+/// Decode a static image or all composited frames of an animated GIF.
+/// A still image has one frame with zero delay.
+pub fn load_frames(path: &Path) -> ImageResult<Vec<ImageFrame>> {
+    if image::ImageFormat::from_path(path)? == image::ImageFormat::Gif {
+        let decoder = image::codecs::gif::GifDecoder::new(BufReader::new(File::open(path)?))?;
+        decoder
+            .into_frames()
+            .map(|frame| {
+                let frame = frame?;
+                let (numerator, denominator) = frame.delay().numer_denom_ms();
+                Ok(ImageFrame {
+                    delay: Duration::from_nanos(
+                        (u64::from(numerator) * 1_000_000) / u64::from(denominator),
+                    ),
+                    image: frame.into_buffer(),
+                })
+            })
+            .collect()
+    } else {
+        Ok(vec![ImageFrame {
+            image: image::open(path)?.into_rgba8(),
+            delay: Duration::ZERO,
+        }])
+    }
+}
 
 pub fn is_image_file(path: &Path) -> bool {
     image::ImageFormat::from_path(path).is_ok()
@@ -117,10 +153,12 @@ pub fn collect_paths(paths: Vec<String>, recursive: bool) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{collect_paths, is_image_file};
+    use super::{collect_paths, is_image_file, load_frames};
+    use image::{Delay, Frame, Rgba, RgbaImage, codecs::gif::GifEncoder};
     use std::io::ErrorKind;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Duration;
 
     static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
 
@@ -208,6 +246,46 @@ mod tests {
             ),
             vec![png]
         );
+    }
+
+    #[test]
+    fn loads_static_image_and_composited_gif_frames_with_delays() {
+        let fixture = Fixture::new();
+        let png = fixture.0.join("still.png");
+        RgbaImage::from_pixel(1, 1, Rgba([1, 2, 3, 255]))
+            .save(&png)
+            .unwrap();
+        let still = load_frames(&png).unwrap();
+        assert_eq!(still.len(), 1);
+        assert_eq!(still[0].delay, Duration::ZERO);
+        assert_eq!(still[0].image.get_pixel(0, 0).0, [1, 2, 3, 255]);
+
+        let gif = fixture.0.join("animated.gif");
+        let mut encoder = GifEncoder::new(std::fs::File::create(&gif).unwrap());
+        encoder
+            .encode_frames([
+                Frame::from_parts(
+                    RgbaImage::from_pixel(1, 1, Rgba([255, 0, 0, 255])),
+                    0,
+                    0,
+                    Delay::from_numer_denom_ms(20, 1),
+                ),
+                Frame::from_parts(
+                    RgbaImage::from_pixel(1, 1, Rgba([0, 0, 255, 255])),
+                    0,
+                    0,
+                    Delay::from_numer_denom_ms(70, 1),
+                ),
+            ])
+            .unwrap();
+        drop(encoder);
+
+        let frames = load_frames(&gif).unwrap();
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0].delay, Duration::from_millis(20));
+        assert_eq!(frames[1].delay, Duration::from_millis(70));
+        assert_eq!(frames[0].image.get_pixel(0, 0).0, [255, 0, 0, 255]);
+        assert_eq!(frames[1].image.get_pixel(0, 0).0, [0, 0, 255, 255]);
     }
 
     #[cfg(unix)]

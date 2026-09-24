@@ -14,6 +14,12 @@ use crate::keybindings::handle_key_event;
 type ImageCacheKey = (usize, u16, bool, bool);
 type ImageCacheValue = (iced::widget::image::Handle, u32, u32);
 
+#[derive(Debug, Clone)]
+struct AnimationFrame {
+    handle: iced::widget::image::Handle,
+    delay: std::time::Duration,
+}
+
 const STATUS_BAR_HEIGHT: f32 = 36.0;
 const MAX_SLIDESHOW_INTERVAL_SECS: u64 = u32::MAX as u64;
 
@@ -60,6 +66,9 @@ pub enum Message {
     CycleBackground,
     ToggleAntialias,
     PollFiles,
+    AnimationTick,
+    ToggleAnimation,
+    NextFrame,
     Reload,
     GoToLast,
     ZoomIn,
@@ -101,6 +110,9 @@ pub struct App {
     scale_step: f32,
     zoom_percent: u32,
     pan_offset: (f32, f32),
+    animations: HashMap<ImageCacheKey, Vec<AnimationFrame>>,
+    frame_index: usize,
+    animation_paused: bool,
     view_locked: bool,
     // Transform state
     rotation: u16,
@@ -137,6 +149,9 @@ impl App {
         let mut app = Self {
             paths,
             current: 0,
+            animations: HashMap::new(),
+            frame_index: 0,
+            animation_paused: false,
             image_cache: HashMap::new(),
             cache_stamps: HashMap::new(),
             fullscreen: args.fullscreen,
@@ -203,6 +218,12 @@ impl App {
                     .get(&(self.current, self.rotation, self.flip_h, self.flip_v))
                 {
                     Some((handle, width, height)) => {
+                        let handle = self
+                            .animations
+                            .get(&(self.current, self.rotation, self.flip_h, self.flip_v))
+                            .and_then(|frames| frames.get(self.frame_index))
+                            .map(|frame| &frame.handle)
+                            .unwrap_or(handle);
                         let canvas = ImageCanvas::new(
                             handle.clone(),
                             *width,
@@ -320,6 +341,17 @@ impl App {
                     .map(|_| Message::SlideshowTick),
             );
         }
+        if !self.animation_paused
+            && let Some(frames) =
+                self.animations
+                    .get(&(self.current, self.rotation, self.flip_h, self.flip_v))
+            && frames.len() > 1
+        {
+            let delay = frames[self.frame_index]
+                .delay
+                .max(std::time::Duration::from_millis(20));
+            subscriptions.push(time::every(delay).map(|_| Message::AnimationTick));
+        }
         Subscription::batch(subscriptions)
     }
 
@@ -330,6 +362,7 @@ impl App {
         let adjacent = |index: usize| index < count && index.abs_diff(current) <= 1;
         let keep = |key: &ImageCacheKey| adjacent(key.0) && (key.1, key.2, key.3) == transform;
         self.image_cache.retain(|key, _| keep(key));
+        self.animations.retain(|key, _| keep(key));
         self.cache_stamps.retain(|index, _| adjacent(*index));
         self.failed_images.retain(|index, _| adjacent(*index));
 
@@ -345,8 +378,10 @@ impl App {
             let stamp = file_stamp(&self.paths[idx]);
             if self.cache_stamps.get(&idx) != Some(&stamp) {
                 self.image_cache.retain(|cached, _| cached.0 != idx);
+                self.animations.retain(|cached, _| cached.0 != idx);
                 self.failed_images.remove(&idx);
                 if idx == self.current {
+                    self.frame_index = 0;
                     self.error = None;
                 }
                 self.cache_stamps.insert(idx, stamp);
@@ -354,8 +389,11 @@ impl App {
             if !self.image_cache.contains_key(&key) && !self.failed_images.contains_key(&idx) {
                 let path = &self.paths[idx];
                 match self.load_image(path) {
-                    Ok(image) => {
+                    Ok((image, frames)) => {
                         self.image_cache.insert(key, image);
+                        if frames.len() > 1 {
+                            self.animations.insert(key, frames);
+                        }
                     }
                     Err(error) => {
                         self.failed_images.insert(idx, error);
@@ -376,28 +414,48 @@ impl App {
         }
     }
 
-    fn load_image(&self, path: &str) -> Result<ImageCacheValue, String> {
-        let mut img = ::image::open(path)
+    fn load_image(&self, path: &str) -> Result<(ImageCacheValue, Vec<AnimationFrame>), String> {
+        let decoded = lychee_img::load_frames(std::path::Path::new(path))
             .map_err(|error| format!("{path}: {error}. Lychee will retry when the file changes"))?;
-        img = match self.rotation {
-            90 => img.rotate90(),
-            180 => img.rotate180(),
-            270 => img.rotate270(),
-            _ => img,
-        };
-        if self.flip_h {
-            img = img.fliph();
+        let still = decoded.len() == 1;
+        let mut frames = Vec::with_capacity(if still { 0 } else { decoded.len() });
+        let mut dimensions = (0, 0);
+        for decoded_frame in decoded {
+            let mut img = ::image::DynamicImage::ImageRgba8(decoded_frame.image);
+            img = match self.rotation {
+                90 => img.rotate90(),
+                180 => img.rotate180(),
+                270 => img.rotate270(),
+                _ => img,
+            };
+            if self.flip_h {
+                img = img.fliph();
+            }
+            if self.flip_v {
+                img = img.flipv();
+            }
+            dimensions = img.dimensions();
+            let handle = iced::widget::image::Handle::from_rgba(
+                dimensions.0,
+                dimensions.1,
+                img.into_rgba8().into_raw(),
+            );
+            if still {
+                return Ok(((handle, dimensions.0, dimensions.1), frames));
+            }
+            frames.push(AnimationFrame {
+                handle,
+                delay: decoded_frame.delay,
+            });
         }
-        if self.flip_v {
-            img = img.flipv();
-        }
-        let (width, height) = img.dimensions();
-        let handle =
-            iced::widget::image::Handle::from_rgba(width, height, img.into_rgba8().into_raw());
-        Ok((handle, width, height))
+        let first = frames
+            .first()
+            .ok_or_else(|| format!("{path}: no image frames found"))?;
+        Ok(((first.handle.clone(), dimensions.0, dimensions.1), frames))
     }
 
     fn invalidate_cache(&mut self) {
+        self.frame_index = 0;
         self.preload_adjacent();
     }
 
@@ -406,6 +464,7 @@ impl App {
             return;
         }
         self.current = index;
+        self.frame_index = 0;
         self.current_image_size = (0, 0);
         self.error = None;
         self.preload_adjacent();
@@ -422,7 +481,9 @@ impl App {
         }
         self.cache_stamps.remove(&self.current);
         self.image_cache.retain(|key, _| key.0 != self.current);
+        self.animations.retain(|key, _| key.0 != self.current);
         self.failed_images.remove(&self.current);
+        self.frame_index = 0;
         self.current_image_size = (0, 0);
         self.error = None;
         self.preload_adjacent();
@@ -569,6 +630,28 @@ impl App {
                 self.reload_current();
                 Task::none()
             }
+            Message::ToggleAnimation => {
+                self.animation_paused = !self.animation_paused;
+                Task::none()
+            }
+            Message::NextFrame => {
+                if let Some(frames) =
+                    self.animations
+                        .get(&(self.current, self.rotation, self.flip_h, self.flip_v))
+                {
+                    self.frame_index = (self.frame_index + 1) % frames.len();
+                }
+                Task::none()
+            }
+            Message::AnimationTick => {
+                if !self.animation_paused {
+                    let key = (self.current, self.rotation, self.flip_h, self.flip_v);
+                    if let Some(frames) = self.animations.get(&key) {
+                        self.frame_index = (self.frame_index + 1) % frames.len();
+                    }
+                }
+                Task::none()
+            }
             Message::ZoomIn => {
                 self.set_scale(self.scale * (1.0 + self.scale_step));
                 self.view_locked = true;
@@ -692,6 +775,9 @@ mod tests {
             current: 0,
             image_cache: HashMap::new(),
             cache_stamps: HashMap::new(),
+            animations: HashMap::new(),
+            frame_index: 0,
+            animation_paused: false,
             fullscreen: false,
             slideshow_active: false,
             slideshow_interval: 5,
@@ -834,7 +920,7 @@ mod tests {
     }
 
     #[test]
-    fn still_image_rotation_preserves_dimensions() {
+    fn still_image_rotation_and_frame_step_preserve_display() {
         let pictures = Pictures::new();
         let mut app = app_with_image((0, 0));
         app.paths = vec![pictures.image("still.png", (3, 5))];
@@ -842,6 +928,43 @@ mod tests {
         assert_eq!(app.current_image_size, (3, 5));
         let _ = app.update(Message::RotateCW);
         assert_eq!(app.current_image_size, (5, 3));
+        let _ = app.update(Message::NextFrame);
+        assert_eq!(app.current, 0);
+        assert_eq!(app.current_image_size, (5, 3));
+    }
+
+    #[test]
+    fn gif_frames_advance_pause_and_step_without_changing_image_index() {
+        let pictures = Pictures::new();
+        let path = pictures.0.join("animated.gif");
+        let frames = [([255, 0, 0, 255], 100), ([0, 255, 0, 255], 120)]
+            .into_iter()
+            .map(|(rgba, delay)| {
+                image::Frame::from_parts(
+                    image::RgbaImage::from_pixel(2, 2, image::Rgba(rgba)),
+                    0,
+                    0,
+                    image::Delay::from_numer_denom_ms(delay, 1),
+                )
+            });
+        image::codecs::gif::GifEncoder::new(fs::File::create(&path).unwrap())
+            .encode_frames(frames)
+            .unwrap();
+
+        let mut app = app_with_image((0, 0));
+        app.paths = vec![path.into_os_string().into_string().unwrap()];
+        app.reload_current();
+        let key = (app.current, app.rotation, app.flip_h, app.flip_v);
+        assert_eq!(app.animations.get(&key).unwrap().len(), 2);
+        assert_eq!(app.animations.get(&key).unwrap()[0].delay.as_millis(), 100);
+        let _ = app.update(Message::AnimationTick);
+        assert_eq!(app.frame_index, 1);
+        let _ = app.update(Message::ToggleAnimation);
+        let _ = app.update(Message::AnimationTick);
+        assert_eq!(app.frame_index, 1);
+        let _ = app.update(Message::NextFrame);
+        assert_eq!(app.frame_index, 0);
+        assert_eq!(app.current, 0);
     }
 
     #[test]
