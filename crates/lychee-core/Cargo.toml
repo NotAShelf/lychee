@@ -1,13 +1,13 @@
 [package]
-name              = "lychee-core"
+name = "lychee-core"
 version.workspace = true
 edition.workspace = true
 
 [dependencies]
-iced.workspace           = true
-image.workspace          = true
-lychee-cli.workspace     = true
-lychee-img.workspace     = true
+iced.workspace = true
+image.workspace = true
+lychee-cli.workspace = true
+lychee-img.workspace = true
 lychee-widgets.workspace = true
-lychee-ipc = { path = "../lychee-ipc" }
-toml.workspace           = true
+lychee-ipc.workspace = true
+toml.workspace = true

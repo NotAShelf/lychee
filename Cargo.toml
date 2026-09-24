@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members  = ["lychee", "crates/*"]
+members = ["lychee", "crates/*"]
 
 [workspace.package]
 version = "1.1.0"
@@ -8,26 +8,27 @@ edition = "2024"
 license = "MPL-2.0"
 
 [workspace.dependencies]
-lychee-cli     = { path = "./crates/lychee-cli", version = "1.1.0" }
-lychee-img     = { path = "./crates/lychee-img", version = "1.1.0" }
-lychee-core    = { path = "./crates/lychee-core", version = "1.1.0" }
+lychee-cli = { path = "./crates/lychee-cli", version = "1.1.0" }
+lychee-img = { path = "./crates/lychee-img", version = "1.1.0" }
+lychee-core = { path = "./crates/lychee-core", version = "1.1.0" }
 lychee-widgets = { path = "./crates/lychee-widgets", version = "1.1.0" }
+lychee-ipc = { path = "./crates/lychee-ipc", version = "1.1.0" }
 
-pound         = "0.1.6"
-misstep       = { version = "0.3.0", features = ["color", "panic-hook", "pretty"] }
-iced          = { version = "0.14.0", features = ["image", "wayland", "smol", "canvas"] }
+pound = "0.1.6"
+misstep = { version = "0.3.0", features = ["color", "panic-hook", "pretty"] }
+iced = { version = "0.14.0", features = ["image", "wayland", "smol", "canvas"] }
 iced_graphics = "0.14.0"
-image         = "0.25.10"
-toml          = "1.1.6"
+image = "0.25.10"
+toml = "1.1.6"
 
 [profile.dev]
 opt-level = 0
-panic     = "unwind"
+panic = "unwind"
 
 [profile.dev.package."*"]
 opt-level = 3
 
 [profile.release]
-lto           = "thin"
+lto = "thin"
 codegen-units = 1
-strip         = true
+strip = true
