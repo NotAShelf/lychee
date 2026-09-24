@@ -1986,6 +1986,7 @@ dependencies = [
  "image",
  "lychee-cli",
  "lychee-img",
+ "lychee-ipc",
  "lychee-widgets",
  "toml",
 ]
@@ -1995,6 +1996,17 @@ name = "lychee-img"
 version = "1.0.0"
 dependencies = [
  "image",
+]
+
+[[package]]
+name = "lychee-ipc"
+version = "1.0.0"
+dependencies = [
+ "async-io",
+ "iced",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

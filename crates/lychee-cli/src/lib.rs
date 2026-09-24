@@ -34,6 +34,10 @@ pub struct Args {
     /// Background color (for example, #000000).
     #[pound(long, default = "#000000")]
     pub background: String,
+
+    /// Unix socket path for remote control.
+    #[pound(long)]
+    pub socket: Option<String>,
 }
 
 #[cfg(test)]
@@ -57,6 +61,8 @@ mod tests {
             "768",
             "--background",
             "#123456",
+            "--socket",
+            "/tmp/lychee.sock",
             "--fullscreen",
             "--slideshow",
             "7",
@@ -70,6 +76,7 @@ mod tests {
         assert!(custom.recursive && custom.no_loop);
         assert_eq!((custom.width, custom.height), (1024, 768));
         assert_eq!(custom.background, "#123456");
+        assert_eq!(custom.socket.as_deref(), Some("/tmp/lychee.sock"));
     }
 
     #[test]
@@ -77,6 +84,7 @@ mod tests {
         for args in [
             vec!["--width", "0", "photo.png"],
             vec!["--height", "oops", "photo.png"],
+            vec!["--socket", "photo.png", "--width"],
         ] {
             assert!(Args::try_parse_from(args).is_err());
         }

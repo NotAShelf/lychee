@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::fs;
+use std::path::PathBuf;
 use std::time::SystemTime;
 
 use iced::widget::{column, container, row, stack, text, text_input};
@@ -128,6 +129,7 @@ pub enum Message {
     ToggleAnimation,
     NextFrame,
     Reload,
+    Ipc(lychee_ipc::Command),
     GoToLast,
     ZoomIn,
     ZoomOut,
@@ -189,6 +191,7 @@ pub struct App {
     error: Option<String>,
     failed_images: HashMap<usize, String>,
     current_stamp: Option<FileStamp>,
+    socket: Option<PathBuf>,
     bindings: Bindings,
 }
 
@@ -239,6 +242,7 @@ impl App {
             error: config_error.or_else(|| parse_background(&args.background).err()),
             failed_images: HashMap::new(),
             current_stamp: None,
+            socket: args.socket.map(PathBuf::from),
             bindings,
         };
 
@@ -455,6 +459,9 @@ impl App {
                 time::every(std::time::Duration::from_secs(self.slideshow_interval))
                     .map(|_| Message::SlideshowTick),
             );
+        }
+        if let Some(socket) = &self.socket {
+            subscriptions.push(lychee_ipc::subscription(socket.clone()).map(Message::Ipc));
         }
         if !self.animation_paused
             && let Some(frames) =
@@ -786,6 +793,13 @@ impl App {
                 Task::none()
             }
             Message::RunCommand(command) => self.run_command(&command),
+            Message::Ipc(command) => self.update(match command {
+                lychee_ipc::Command::Next => Message::Next,
+                lychee_ipc::Command::Prev => Message::Prev,
+                lychee_ipc::Command::Goto(index) => Message::GoTo(index),
+                lychee_ipc::Command::Reload => Message::Reload,
+                lychee_ipc::Command::Close => Message::Close,
+            }),
             Message::PollFiles => {
                 if let Some(path) = self.paths.get(self.current)
                     && file_stamp(path) != self.current_stamp
@@ -976,6 +990,7 @@ mod tests {
             error: None,
             failed_images: HashMap::new(),
             current_stamp: None,
+            socket: None,
             bindings: Bindings::from_default_config().0,
         }
     }

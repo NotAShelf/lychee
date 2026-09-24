@@ -24,6 +24,8 @@ $ lychee image1.png image2.png
 # Scan nested folders, disable wraparound, and choose the initial appearance
 $ lychee --recursive --no-loop --width 1024 --height 768 --background checks path/to/directory/
 
+# Enable remote control over a local Unix socket
+$ lychee --socket /tmp/lychee.sock path/to/image.png
 ```
 
 Directories are sorted and hidden files are skipped. GIF animations play automatically;
@@ -116,6 +118,10 @@ Optional keybinding config lives at `$XDG_CONFIG_HOME/lychee/config.toml` (or
 "Ctrl+ArrowRight" = "goto 2"
 "Shift+ArrowLeft" = "prev"
 ```
+
+With `--socket PATH` on Unix, send one JSON command per line to that socket.
+Supported commands are `next`, `prev`, `goto` (with 1-based `index`),
+`reload`, and `close`, for example `{"command":"goto","index":2}`.
 
 ## Supported Image Formats
 
