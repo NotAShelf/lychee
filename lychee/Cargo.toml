@@ -5,4 +5,5 @@ edition.workspace = true
 
 [dependencies]
 iced.workspace = true
+misstep.workspace = true
 lychee-core.workspace = true
