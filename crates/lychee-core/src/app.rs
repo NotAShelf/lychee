@@ -9,7 +9,7 @@ use lychee_cli::{Args, Parse};
 use lychee_img::collect_paths;
 use lychee_widgets::{Background, ImageCanvas};
 
-use crate::keybindings::handle_key_event;
+use crate::keybindings::{Bindings, handle_key_event};
 
 type ImageCacheKey = (usize, u16, bool, bool);
 type ImageCacheValue = (iced::widget::image::Handle, u32, u32);
@@ -189,6 +189,7 @@ pub struct App {
     error: Option<String>,
     failed_images: HashMap<usize, String>,
     current_stamp: Option<FileStamp>,
+    bindings: Bindings,
 }
 
 impl App {
@@ -204,6 +205,7 @@ impl App {
             Background::Solid(color) => color,
             Background::Checker => Color::BLACK,
         };
+        let (bindings, config_error) = Bindings::from_default_config();
 
         let mut app = Self {
             paths,
@@ -234,9 +236,10 @@ impl App {
             solid_background,
             antialias: true,
             command_input: None,
-            error: parse_background(&args.background).err(),
+            error: config_error.or_else(|| parse_background(&args.background).err()),
             failed_images: HashMap::new(),
             current_stamp: None,
+            bindings,
         };
 
         app.preload_adjacent();
@@ -381,28 +384,30 @@ impl App {
 
     pub fn subscription(&self) -> Subscription<Message> {
         let command_active = self.command_input.is_some();
-        let hotkey =
-            keyboard::listen()
-                .with(command_active)
-                .filter_map(|(command_active, event)| {
-                    if let keyboard::Event::KeyPressed { key, modifiers, .. } = event {
-                        if command_active
-                            || key == keyboard::Key::Named(keyboard::key::Named::Escape)
-                        {
-                            None
-                        } else {
+        let bindings = self.bindings.clone();
+        let hotkey = keyboard::listen()
+            .with((command_active, bindings))
+            .filter_map(|((command_active, bindings), event)| {
+                if let keyboard::Event::KeyPressed { key, modifiers, .. } = event {
+                    if command_active || key == keyboard::Key::Named(keyboard::key::Named::Escape) {
+                        None
+                    } else {
+                        bindings.resolve(&key, modifiers).or_else(|| {
                             handle_key_event(
                                 &key,
                                 modifiers.control(),
                                 modifiers.shift(),
                                 !modifiers.control() && !modifiers.alt() && !modifiers.logo(),
                             )
-                        }
-                    } else {
-                        None
+                        })
                     }
-                });
-        // TextInput captures Escape itself while focused.
+                } else {
+                    None
+                }
+            });
+        // TextInput captures Escape itself when focused, so ignored-only keyboard
+        // subscriptions cannot observe it. Listen to both captured and ignored events.
+        let escape_bindings = self.bindings.clone();
         let escape = event::listen_with(|event, _, _| match event {
             iced::Event::Keyboard(keyboard::Event::KeyPressed {
                 key: keyboard::Key::Named(keyboard::key::Named::Escape),
@@ -411,18 +416,20 @@ impl App {
             }) => Some(modifiers),
             _ => None,
         })
-        .with(command_active)
-        .filter_map(|(command_active, modifiers)| {
+        .with((command_active, escape_bindings))
+        .filter_map(|((command_active, escape_bindings), modifiers)| {
             if command_active {
-                Some(Message::CancelCommand)
-            } else {
+                return Some(Message::CancelCommand);
+            }
+            let key = keyboard::Key::Named(keyboard::key::Named::Escape);
+            escape_bindings.resolve(&key, modifiers).or_else(|| {
                 handle_key_event(
-                    &keyboard::Key::Named(keyboard::key::Named::Escape),
+                    &key,
                     modifiers.control(),
                     modifiers.shift(),
                     !modifiers.control() && !modifiers.alt() && !modifiers.logo(),
                 )
-            }
+            })
         });
 
         let close = window::close_events().map(|_| Message::Close);
@@ -785,6 +792,11 @@ impl App {
                 {
                     self.reload_current();
                 }
+                match self.bindings.reload() {
+                    Ok(true) => self.error = self.failed_images.get(&self.current).cloned(),
+                    Err(error) => self.error = Some(error),
+                    Ok(false) => {}
+                }
                 Task::none()
             }
             Message::Reload => {
@@ -929,6 +941,7 @@ mod tests {
     use lychee_widgets::Background;
 
     use super::{App, Message, parse_command};
+    use crate::keybindings::Bindings;
 
     fn app_with_image(image_size: (u32, u32)) -> App {
         App {
@@ -963,6 +976,7 @@ mod tests {
             error: None,
             failed_images: HashMap::new(),
             current_stamp: None,
+            bindings: Bindings::from_default_config().0,
         }
     }
 

@@ -108,6 +108,15 @@ Press `:` to open the command prompt, then enter `goto N` (1-based), `next`,
 `prev`, `reload`, `quit`, `overlay`, `fullscreen`, `zoom actual`, `zoom fit`,
 or `background checks|#RRGGBB`. Press Enter to execute or Escape to cancel.
 
+Optional keybinding config lives at `$XDG_CONFIG_HOME/lychee/config.toml` (or
+`~/.config/lychee/config.toml`); edits are reloaded while the viewer runs:
+
+```toml
+[bindings]
+"Ctrl+ArrowRight" = "goto 2"
+"Shift+ArrowLeft" = "prev"
+```
+
 ## Supported Image Formats
 
 Lychee loads raster formats supported by the enabled [Image crate] decoders,
