@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::time::SystemTime;
 
-use iced::widget::{column, container, row, stack, text};
+use iced::widget::{column, container, row, stack, text, text_input};
 use iced::{Color, Element, Length, Point, Subscription, Task, event, keyboard, time, window};
 use image::GenericImageView;
 use lychee_cli::{Args, Parse};
@@ -22,6 +22,7 @@ struct AnimationFrame {
 
 const STATUS_BAR_HEIGHT: f32 = 36.0;
 const MAX_SLIDESHOW_INTERVAL_SECS: u64 = u32::MAX as u64;
+const COMMAND_INPUT_ID: &str = "lychee-command";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct FileStamp {
@@ -35,6 +36,58 @@ fn file_stamp(path: &str) -> Option<FileStamp> {
         modified: metadata.modified().ok(),
         len: metadata.len(),
     })
+}
+
+#[derive(Debug, Clone, Hash, PartialEq, Eq)]
+pub(crate) enum Command {
+    Goto(usize),
+    Next,
+    Prev,
+    Reload,
+    Quit,
+    Background(String),
+    Overlay,
+    Fullscreen,
+    ZoomActual,
+    ZoomFit,
+}
+
+pub(crate) fn parse_command(input: &str) -> Result<Command, String> {
+    let mut parts = input.split_whitespace();
+    let name = parts.next().ok_or("Enter a command".to_owned())?;
+    let argument = parts.next();
+    let extra = parts.next();
+    let no_arguments = argument.is_none() && extra.is_none();
+    match name.to_ascii_lowercase().as_str() {
+        "goto" if extra.is_none() => {
+            let index = argument
+                .ok_or("Usage: goto N (1-based index)".to_owned())?
+                .parse::<usize>()
+                .map_err(|_| "goto requires a positive image number".to_owned())?;
+            if index == 0 {
+                Err("goto requires a positive image number".to_owned())
+            } else {
+                Ok(Command::Goto(index))
+            }
+        }
+        "background" if extra.is_none() => {
+            let value = argument.ok_or("Usage: background checks|#RRGGBB".to_owned())?;
+            parse_background(value)?;
+            Ok(Command::Background(value.to_owned()))
+        }
+        "zoom" if extra.is_none() => match argument {
+            Some("actual") => Ok(Command::ZoomActual),
+            Some("fit") => Ok(Command::ZoomFit),
+            _ => Err("Usage: zoom actual|fit".to_owned()),
+        },
+        "next" if no_arguments => Ok(Command::Next),
+        "prev" if no_arguments => Ok(Command::Prev),
+        "reload" if no_arguments => Ok(Command::Reload),
+        "quit" if no_arguments => Ok(Command::Quit),
+        "overlay" if no_arguments => Ok(Command::Overlay),
+        "fullscreen" if no_arguments => Ok(Command::Fullscreen),
+        _ => Err(format!("Unknown or malformed command: {input}")),
+    }
 }
 
 fn parse_background(value: &str) -> Result<Background, String> {
@@ -65,6 +118,11 @@ pub enum Message {
     ToggleInfo,
     CycleBackground,
     ToggleAntialias,
+    OpenCommand,
+    CommandInput(String),
+    ExecuteCommand,
+    CancelCommand,
+    RunCommand(String),
     PollFiles,
     AnimationTick,
     ToggleAnimation,
@@ -127,6 +185,7 @@ pub struct App {
     background: Background,
     solid_background: Color,
     antialias: bool,
+    command_input: Option<String>,
     error: Option<String>,
     failed_images: HashMap<usize, String>,
     current_stamp: Option<FileStamp>,
@@ -174,6 +233,7 @@ impl App {
             background,
             solid_background,
             antialias: true,
+            command_input: None,
             error: parse_background(&args.background).err(),
             failed_images: HashMap::new(),
             current_stamp: None,
@@ -284,8 +344,20 @@ impl App {
     }
 
     fn render_statusbar(&self) -> Element<'_, Message> {
-        let label = self.error.as_deref().unwrap_or("");
-        row![
+        let status: Element<'_, Message> = if let Some(input) = &self.command_input {
+            row![
+                text(":").size(14),
+                text_input("", input)
+                    .id(COMMAND_INPUT_ID)
+                    .size(14)
+                    .padding(2)
+                    .on_input(Message::CommandInput)
+                    .on_submit(Message::ExecuteCommand)
+            ]
+            .spacing(4)
+            .into()
+        } else {
+            let label = self.error.as_deref().unwrap_or("");
             text(format!(
                 "{}%  {}/{}  {}",
                 self.zoom_percent,
@@ -298,26 +370,61 @@ impl App {
                 label
             ))
             .size(14)
-        ]
-        .padding(6)
-        .width(Length::Fill)
-        .height(Length::Fixed(STATUS_BAR_HEIGHT))
-        .into()
+            .into()
+        };
+        row![status]
+            .padding(6)
+            .width(Length::Fill)
+            .height(Length::Fixed(STATUS_BAR_HEIGHT))
+            .into()
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
-        let hotkey = keyboard::listen().filter_map(|event| {
-            if let keyboard::Event::KeyPressed { key, modifiers, .. } = event {
+        let command_active = self.command_input.is_some();
+        let hotkey =
+            keyboard::listen()
+                .with(command_active)
+                .filter_map(|(command_active, event)| {
+                    if let keyboard::Event::KeyPressed { key, modifiers, .. } = event {
+                        if command_active
+                            || key == keyboard::Key::Named(keyboard::key::Named::Escape)
+                        {
+                            None
+                        } else {
+                            handle_key_event(
+                                &key,
+                                modifiers.control(),
+                                modifiers.shift(),
+                                !modifiers.control() && !modifiers.alt() && !modifiers.logo(),
+                            )
+                        }
+                    } else {
+                        None
+                    }
+                });
+        // TextInput captures Escape itself while focused.
+        let escape = event::listen_with(|event, _, _| match event {
+            iced::Event::Keyboard(keyboard::Event::KeyPressed {
+                key: keyboard::Key::Named(keyboard::key::Named::Escape),
+                modifiers,
+                ..
+            }) => Some(modifiers),
+            _ => None,
+        })
+        .with(command_active)
+        .filter_map(|(command_active, modifiers)| {
+            if command_active {
+                Some(Message::CancelCommand)
+            } else {
                 handle_key_event(
-                    &key,
+                    &keyboard::Key::Named(keyboard::key::Named::Escape),
                     modifiers.control(),
                     modifiers.shift(),
                     !modifiers.control() && !modifiers.alt() && !modifiers.logo(),
                 )
-            } else {
-                None
             }
         });
+
         let close = window::close_events().map(|_| Message::Close);
         let resize = event::listen().filter_map(|event| {
             if let iced::Event::Window(window::Event::Resized(size)) = event {
@@ -331,6 +438,7 @@ impl App {
         });
         let mut subscriptions = vec![
             hotkey,
+            escape,
             close,
             resize,
             time::every(std::time::Duration::from_secs(1)).map(|_| Message::PollFiles),
@@ -548,6 +656,37 @@ impl App {
         self.pan_offset = (0.0, 0.0);
     }
 
+    fn run_command(&mut self, command: &str) -> Task<Message> {
+        match parse_command(command) {
+            Ok(Command::Goto(index)) => self.update(Message::GoTo(index)),
+            Ok(Command::Next) => self.update(Message::Next),
+            Ok(Command::Prev) => self.update(Message::Prev),
+            Ok(Command::Reload) => self.update(Message::Reload),
+            Ok(Command::Quit) => self.update(Message::Close),
+            Ok(Command::Overlay) => self.update(Message::ToggleInfo),
+            Ok(Command::Fullscreen) => self.update(Message::ToggleFullscreen),
+            Ok(Command::ZoomActual) => self.update(Message::ActualSize),
+            Ok(Command::ZoomFit) => self.update(Message::FitWindow),
+            Ok(Command::Background(value)) => {
+                match parse_background(&value) {
+                    Ok(background) => {
+                        if let Background::Solid(color) = background {
+                            self.solid_background = color;
+                        }
+                        self.background = background;
+                        self.error = None;
+                    }
+                    Err(error) => self.error = Some(error),
+                }
+                Task::none()
+            }
+            Err(error) => {
+                self.error = Some(error);
+                Task::none()
+            }
+        }
+    }
+
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Next | Message::SlideshowTick => {
@@ -618,6 +757,28 @@ impl App {
                 self.antialias = !self.antialias;
                 Task::none()
             }
+            Message::OpenCommand => {
+                self.command_input = Some(String::new());
+                self.error = None;
+                iced::widget::operation::focus(COMMAND_INPUT_ID)
+            }
+            Message::CommandInput(input) => {
+                if self.command_input.is_some() {
+                    self.command_input = Some(input);
+                }
+                Task::none()
+            }
+            Message::ExecuteCommand => {
+                let Some(command) = self.command_input.take() else {
+                    return Task::none();
+                };
+                self.run_command(&command)
+            }
+            Message::CancelCommand => {
+                self.command_input = None;
+                Task::none()
+            }
+            Message::RunCommand(command) => self.run_command(&command),
             Message::PollFiles => {
                 if let Some(path) = self.paths.get(self.current)
                     && file_stamp(path) != self.current_stamp
@@ -767,7 +928,7 @@ mod tests {
     use iced::Color;
     use lychee_widgets::Background;
 
-    use super::{App, Message};
+    use super::{App, Message, parse_command};
 
     fn app_with_image(image_size: (u32, u32)) -> App {
         App {
@@ -798,6 +959,7 @@ mod tests {
             background: Background::Checker,
             solid_background: Color::BLACK,
             antialias: true,
+            command_input: None,
             error: None,
             failed_images: HashMap::new(),
             current_stamp: None,
@@ -898,6 +1060,40 @@ mod tests {
         let _ = app.update(Message::Prev);
         let _ = app.update(Message::Prev);
         assert_eq!(app.current, 1);
+    }
+
+    #[test]
+    fn commands_validate_indices_and_background_without_corrupting_state() {
+        let pictures = Pictures::new();
+        let mut app = app_with_image((0, 0));
+        app.paths = vec![
+            pictures.image("first.png", (640, 480)),
+            pictures.image("second.png", (1280, 720)),
+        ];
+        app.reload_current();
+        let _ = app.run_command("goto 2");
+        assert_eq!(app.current, 1);
+        let _ = app.run_command("goto 0");
+        assert_eq!(app.current, 1);
+        assert!(app.error.is_some());
+        let _ = app.run_command("background #aabbcc");
+        assert_eq!(
+            app.background,
+            Background::Solid(Color::from_rgb8(0xaa, 0xbb, 0xcc))
+        );
+        let _ = app.update(Message::CycleBackground);
+        assert_eq!(app.background, Background::Checker);
+        let _ = app.update(Message::CycleBackground);
+        assert_eq!(
+            app.background,
+            Background::Solid(Color::from_rgb8(0xaa, 0xbb, 0xcc))
+        );
+        let _ = app.run_command("background violet");
+        assert_eq!(
+            app.background,
+            Background::Solid(Color::from_rgb8(0xaa, 0xbb, 0xcc))
+        );
+        assert!(parse_command("zoom actual extra").is_err());
     }
 
     #[test]

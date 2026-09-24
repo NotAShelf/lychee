@@ -16,6 +16,7 @@ pub fn handle_key_event(
                 "F" => return Some(Message::FlipVertical),
                 "L" => return Some(Message::ToggleLoop),
                 "P" => return Some(Message::ToggleAnimation),
+                ":" | ";" => return Some(Message::OpenCommand),
                 "0" => return Some(Message::ResetTransform),
                 _ => {}
             }
@@ -38,6 +39,7 @@ pub fn handle_key_event(
 
     match key {
         keyboard::Key::Character(c) => match c.as_str() {
+            ":" => Some(Message::OpenCommand),
             "q" => Some(Message::Close),
             "f" => Some(Message::FlipHorizontal),
             "+" | "=" => Some(Message::ZoomIn),

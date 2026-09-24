@@ -102,6 +102,12 @@ Use `--background checks` or `--background '#RRGGBB'` to choose the starting bac
 - **Scroll**: Zoom around the pointer
 - **Left-button drag**: Pan the image
 
+### Commands and configuration
+
+Press `:` to open the command prompt, then enter `goto N` (1-based), `next`,
+`prev`, `reload`, `quit`, `overlay`, `fullscreen`, `zoom actual`, `zoom fit`,
+or `background checks|#RRGGBB`. Press Enter to execute or Escape to cancel.
+
 ## Supported Image Formats
 
 Lychee loads raster formats supported by the enabled [Image crate] decoders,
