@@ -1963,7 +1963,7 @@ checksum = "a1dc47f592c06f33f8e3aea9591776ec7c9f9e4124778ff8a3c3b87159f7e593"
 
 [[package]]
 name = "lychee"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "iced",
  "lychee-cli",
@@ -1973,14 +1973,14 @@ dependencies = [
 
 [[package]]
 name = "lychee-cli"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "pound",
 ]
 
 [[package]]
 name = "lychee-core"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "iced",
  "image",
@@ -1993,14 +1993,14 @@ dependencies = [
 
 [[package]]
 name = "lychee-img"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "image",
 ]
 
 [[package]]
 name = "lychee-ipc"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "async-io",
  "iced",
@@ -2011,7 +2011,7 @@ dependencies = [
 
 [[package]]
 name = "lychee-widgets"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "iced",
  "iced_graphics",
