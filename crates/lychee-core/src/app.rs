@@ -1,13 +1,9 @@
 use std::collections::HashMap;
+use std::fs;
+use std::time::SystemTime;
 
-use iced::Point;
-use iced::event;
-use iced::{
-    Element, Length, Subscription, Task, keyboard,
-    time::{self, milliseconds},
-    widget::{column, row},
-    window,
-};
+use iced::widget::{column, container, row, text};
+use iced::{Element, Length, Point, Subscription, Task, event, keyboard, time, window};
 use image::GenericImageView;
 use lychee_cli::{Args, Parse};
 use lychee_img::collect_paths;
@@ -19,12 +15,31 @@ type ImageCacheKey = (usize, u16, bool, bool);
 type ImageCacheValue = (iced::widget::image::Handle, u32, u32);
 
 const STATUS_BAR_HEIGHT: f32 = 36.0;
+const MAX_SLIDESHOW_INTERVAL_SECS: u64 = u32::MAX as u64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    modified: Option<SystemTime>,
+    len: u64,
+}
+
+fn file_stamp(path: &str) -> Option<FileStamp> {
+    let metadata = fs::metadata(path).ok()?;
+    Some(FileStamp {
+        modified: metadata.modified().ok(),
+        len: metadata.len(),
+    })
+}
 
 #[derive(Debug, Clone)]
 pub enum Message {
     Next,
     Prev,
     GoToFirst,
+    GoTo(usize),
+    ToggleLoop,
+    PollFiles,
+    Reload,
     GoToLast,
     ZoomIn,
     ZoomOut,
@@ -48,13 +63,13 @@ pub enum Message {
 }
 
 pub struct App {
-    window_id: window::Id,
     paths: Vec<String>,
     current: usize,
     // Cache key: (index, rotation_degrees, flip_h, flip_v)
     // Cache value: (image_handle, width, height)
     // NOTE: zoom is visual only (canvas transform), not in cache key
     image_cache: HashMap<ImageCacheKey, ImageCacheValue>,
+    cache_stamps: HashMap<usize, Option<FileStamp>>,
     fullscreen: bool,
     slideshow_active: bool,
     slideshow_interval: u64,
@@ -74,23 +89,28 @@ pub struct App {
     window_size: (u32, u32),
     // Original image dimensions for fit-to-window calculation
     current_image_size: (u32, u32),
+    loop_enabled: bool,
+    error: Option<String>,
+    failed_images: HashMap<usize, String>,
+    current_stamp: Option<FileStamp>,
 }
 
 impl App {
     pub fn new() -> (Self, Task<Message>) {
-        let args = Args::parse();
-        let paths = collect_paths(args.paths);
-        let window_id = window::Id::unique();
+        Self::with_args(Args::parse())
+    }
+
+    pub fn with_args(args: Args) -> (Self, Task<Message>) {
+        let paths = collect_paths(args.paths, args.recursive);
 
         let mut app = Self {
-            window_id,
             paths,
             current: 0,
             image_cache: HashMap::new(),
+            cache_stamps: HashMap::new(),
             fullscreen: args.fullscreen,
             slideshow_active: false,
-            slideshow_interval: args.slideshow,
-            // Zoom state
+            slideshow_interval: args.slideshow.clamp(1, MAX_SLIDESHOW_INTERVAL_SECS),
             scale: 1.0,
             min_scale: 0.1,
             max_scale: 100.0,
@@ -98,81 +118,109 @@ impl App {
             zoom_percent: 100,
             pan_offset: (0.0, 0.0),
             view_locked: false,
-            // Transform state
             rotation: 0,
             flip_h: false,
             flip_v: false,
-            // Window and image dimensions
-            window_size: (800, 600), // Default, will be updated by resize events
+            window_size: (args.width, args.height),
             current_image_size: (0, 0),
+            loop_enabled: !args.no_loop,
+            error: None,
+            failed_images: HashMap::new(),
+            current_stamp: None,
         };
 
-        // Preload initial images into cache
         app.preload_adjacent();
         app.fit_view();
 
         let task = if args.fullscreen {
-            window::maximize(window_id, true)
+            Self::set_fullscreen(true)
         } else {
             Task::none()
         };
-
         (app, task)
+    }
+    fn set_fullscreen(enabled: bool) -> Task<Message> {
+        // The window opens after boot; resolve its real Id before changing mode.
+        window::latest().then(move |id| match id {
+            Some(id) => window::set_mode(
+                id,
+                if enabled {
+                    window::Mode::Fullscreen
+                } else {
+                    window::Mode::Windowed
+                },
+            ),
+            None => Task::none(),
+        })
     }
 
     pub fn view(&self) -> Element<'_, Message> {
-        if self.paths.is_empty() {
-            return iced::widget::text("No images found.")
+        let image_content: Element<'_, Message> = match self.paths.get(self.current) {
+            None => container(text("No images found."))
                 .width(Length::Fill)
                 .height(Length::Fill)
-                .into();
-        }
-
-        let image_content: Element<'_, Message> =
-            match self
-                .image_cache
-                .get(&(self.current, self.rotation, self.flip_h, self.flip_v))
-            {
-                Some((handle, width, height)) => {
-                    // 4% exponential steps match imv's controllable zoom.
-                    let zoom_step = 1.0 + self.scale_step;
-                    let canvas = ImageCanvas::new(
-                        handle.clone(),
-                        *width,
-                        *height,
-                        self.scale,
-                        Point::new(self.pan_offset.0, self.pan_offset.1),
-                        self.minimum_scale(),
-                        zoom_step,
-                    );
-
-                    canvas.into_element().map(|msg| match msg {
-                        lychee_widgets::Message::PanTo(pan_offset) => {
-                            Message::CanvasPan(pan_offset)
-                        }
-                        lychee_widgets::Message::ZoomTo { scale, pan_offset } => {
-                            Message::CanvasZoom { scale, pan_offset }
-                        }
-                    })
+                .center_x(Length::Fill)
+                .center_y(Length::Fill)
+                .into(),
+            Some(path) => {
+                match self
+                    .image_cache
+                    .get(&(self.current, self.rotation, self.flip_h, self.flip_v))
+                {
+                    Some((handle, width, height)) => {
+                        let canvas = ImageCanvas::new(
+                            handle.clone(),
+                            *width,
+                            *height,
+                            self.scale,
+                            Point::new(self.pan_offset.0, self.pan_offset.1),
+                            self.minimum_scale(),
+                            1.0 + self.scale_step,
+                        );
+                        canvas.into_element().map(|msg| match msg {
+                            lychee_widgets::Message::PanTo(pan_offset) => {
+                                Message::CanvasPan(pan_offset)
+                            }
+                            lychee_widgets::Message::ZoomTo { scale, pan_offset } => {
+                                Message::CanvasZoom { scale, pan_offset }
+                            }
+                        })
+                    }
+                    None => container(text(
+                        self.failed_images
+                            .get(&self.current)
+                            .map(String::as_str)
+                            .unwrap_or(path),
+                    ))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill)
+                    .into(),
                 }
-                None => iced::widget::text("Loading...").into(),
-            };
+            }
+        };
 
-        // Main layout: image on top, statusbar at bottom
-        let statusbar: Element<'_, Message> = self.render_statusbar();
-
-        column![image_content, statusbar].into()
+        column![image_content, self.render_statusbar()].into()
     }
 
     fn render_statusbar(&self) -> Element<'_, Message> {
-        let zoom_text = format!("{:.*}%", 0, self.scale * 100.0);
-        let index_text = format!("{}/{}", self.current + 1, self.paths.len());
-
+        let label = self.error.as_deref().unwrap_or("");
         row![
-            iced::widget::text(zoom_text).size(14),
-            iced::widget::text(index_text).size(14),
+            text(format!(
+                "{}%  {}/{}  {}",
+                self.zoom_percent,
+                if self.paths.is_empty() {
+                    0
+                } else {
+                    self.current + 1
+                },
+                self.paths.len(),
+                label
+            ))
+            .size(14)
         ]
-        .padding(8)
+        .padding(6)
         .width(Length::Fill)
         .height(Length::Fixed(STATUS_BAR_HEIGHT))
         .into()
@@ -185,16 +233,13 @@ impl App {
                     &key,
                     modifiers.control(),
                     modifiers.shift(),
-                    modifiers.is_empty(),
+                    !modifiers.control() && !modifiers.alt() && !modifiers.logo(),
                 )
             } else {
                 None
             }
         });
-
         let close = window::close_events().map(|_| Message::Close);
-        let slideshow = time::every(milliseconds(self.slideshow_interval * 1000))
-            .map(|_| Message::SlideshowTick);
         let resize = event::listen().filter_map(|event| {
             if let iced::Event::Window(window::Event::Resized(size)) = event {
                 Some(Message::WindowResized(
@@ -205,87 +250,128 @@ impl App {
                 None
             }
         });
-
-        Subscription::batch(vec![hotkey, close, slideshow, resize])
+        let mut subscriptions = vec![
+            hotkey,
+            close,
+            resize,
+            time::every(std::time::Duration::from_secs(1)).map(|_| Message::PollFiles),
+        ];
+        if self.slideshow_active {
+            subscriptions.push(
+                time::every(std::time::Duration::from_secs(self.slideshow_interval))
+                    .map(|_| Message::SlideshowTick),
+            );
+        }
+        Subscription::batch(subscriptions)
     }
 
     fn preload_adjacent(&mut self) {
+        let current = self.current;
+        let count = self.paths.len();
+        let transform = (self.rotation, self.flip_h, self.flip_v);
+        let adjacent = |index: usize| index < count && index.abs_diff(current) <= 1;
+        let keep = |key: &ImageCacheKey| adjacent(key.0) && (key.1, key.2, key.3) == transform;
+        self.image_cache.retain(|key, _| keep(key));
+        self.cache_stamps.retain(|index, _| adjacent(*index));
+        self.failed_images.retain(|index, _| adjacent(*index));
+
         for offset in [0isize, -1, 1] {
-            let Some(idx) = self.current.checked_add_signed(offset) else {
+            let Some(idx) = self
+                .current
+                .checked_add_signed(offset)
+                .filter(|idx| *idx < self.paths.len())
+            else {
                 continue;
             };
-            let cache_key = (idx, self.rotation, self.flip_h, self.flip_v);
-            if idx >= self.paths.len() {
-                continue;
-            }
-
-            if let Some((_, width, height)) = self.image_cache.get(&cache_key) {
+            let key = (idx, self.rotation, self.flip_h, self.flip_v);
+            let stamp = file_stamp(&self.paths[idx]);
+            if self.cache_stamps.get(&idx) != Some(&stamp) {
+                self.image_cache.retain(|cached, _| cached.0 != idx);
+                self.failed_images.remove(&idx);
                 if idx == self.current {
-                    self.current_image_size = (*width, *height);
+                    self.error = None;
                 }
-            } else {
-                // Extract path to avoid borrow conflict
-                let path = self.paths[idx].clone();
-                if let Some(handle_data) = self.load_image(&path) {
-                    if idx == self.current {
-                        self.current_image_size = (handle_data.1, handle_data.2);
+                self.cache_stamps.insert(idx, stamp);
+            }
+            if !self.image_cache.contains_key(&key) && !self.failed_images.contains_key(&idx) {
+                let path = &self.paths[idx];
+                match self.load_image(path) {
+                    Ok(image) => {
+                        self.image_cache.insert(key, image);
                     }
-                    self.image_cache.insert(cache_key, handle_data);
+                    Err(error) => {
+                        self.failed_images.insert(idx, error);
+                    }
+                }
+            }
+            if idx == self.current {
+                self.current_stamp = stamp;
+                self.current_image_size = self
+                    .image_cache
+                    .get(&key)
+                    .map(|(_, width, height)| (*width, *height))
+                    .unwrap_or((0, 0));
+                if let Some(error) = self.failed_images.get(&idx) {
+                    self.error = Some(error.clone());
                 }
             }
         }
     }
 
-    fn load_image(&self, path: &str) -> Option<(iced::widget::image::Handle, u32, u32)> {
-        let mut img = ::image::open(path).ok()?;
-
-        // Apply rotation
-        match self.rotation {
-            90 => img = img.rotate90(),
-            180 => img = img.rotate180(),
-            270 => img = img.rotate270(),
-            _ => {}
-        }
-
-        // Apply flips
+    fn load_image(&self, path: &str) -> Result<ImageCacheValue, String> {
+        let mut img = ::image::open(path)
+            .map_err(|error| format!("{path}: {error}. Lychee will retry when the file changes"))?;
+        img = match self.rotation {
+            90 => img.rotate90(),
+            180 => img.rotate180(),
+            270 => img.rotate270(),
+            _ => img,
+        };
         if self.flip_h {
             img = img.fliph();
         }
         if self.flip_v {
             img = img.flipv();
         }
-
-        // Load at native resolution - zoom is purely visual via canvas transform
         let (width, height) = img.dimensions();
-        let raw = img.to_rgba8().into_raw();
-        let handle = iced::widget::image::Handle::from_rgba(width, height, raw);
-        Some((handle, width, height))
+        let handle =
+            iced::widget::image::Handle::from_rgba(width, height, img.into_rgba8().into_raw());
+        Ok((handle, width, height))
     }
 
     fn invalidate_cache(&mut self) {
-        // Invalidate current and adjacent images when transform changes. Zoom is actually
-        // visual only, so it does not invalidate cache.
-        for offset in [0isize, -1, 1] {
-            let Some(idx) = self.current.checked_add_signed(offset) else {
-                continue;
-            };
-            let key = (idx, self.rotation, self.flip_h, self.flip_v);
-            self.image_cache.remove(&key);
-        }
         self.preload_adjacent();
     }
 
-    /// Ensure the current image is loaded into cache.
-    /// We'll load it on-demand if missing.
-    fn ensure_current_loaded(&mut self) {
-        let key = (self.current, self.rotation, self.flip_h, self.flip_v);
-        if !self.image_cache.contains_key(&key) {
-            // Extract path to avoid borrow conflict
-            let path = self.paths[self.current].clone();
-            if let Some(handle_data) = self.load_image(&path) {
-                self.current_image_size = (handle_data.1, handle_data.2);
-                self.image_cache.insert(key, handle_data);
-            }
+    fn select_image(&mut self, index: usize) {
+        if index == self.current || index >= self.paths.len() {
+            return;
+        }
+        self.current = index;
+        self.current_image_size = (0, 0);
+        self.error = None;
+        self.preload_adjacent();
+        if !self.view_locked {
+            self.fit_view();
+        } else {
+            self.clamp_current_pan();
+        }
+    }
+
+    fn reload_current(&mut self) {
+        if self.current >= self.paths.len() {
+            return;
+        }
+        self.cache_stamps.remove(&self.current);
+        self.image_cache.retain(|key, _| key.0 != self.current);
+        self.failed_images.remove(&self.current);
+        self.current_image_size = (0, 0);
+        self.error = None;
+        self.preload_adjacent();
+        if !self.view_locked {
+            self.fit_view();
+        } else {
+            self.clamp_current_pan();
         }
     }
 
@@ -337,80 +423,87 @@ impl App {
     }
 
     fn fit_view(&mut self) {
-        let Some(scale) = self.fit_scale() else {
-            return;
-        };
-
+        let scale = self.fit_scale().unwrap_or(1.0);
         self.scale = scale;
         self.zoom_percent = (scale * 100.0).round() as u32;
         self.pan_offset = (0.0, 0.0);
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
-        if self.paths.is_empty() {
-            return match message {
-                Message::Close => iced::exit(),
-                _ => Task::none(),
-            };
-        }
-
-        // Ensure current image is loaded; this handles edge cases where
-        // cache miss occurred and preload hasn't triggered yet
-        self.ensure_current_loaded();
-
         match message {
-            Message::Next => {
-                if self.current < self.paths.len() - 1 {
-                    self.current += 1;
-                    self.preload_adjacent();
-                    if !self.view_locked {
-                        self.fit_view();
+            Message::Next | Message::SlideshowTick => {
+                if matches!(message, Message::SlideshowTick) && !self.slideshow_active {
+                    return Task::none();
+                }
+                let count = self.paths.len();
+                if count > 0 {
+                    if self.current + 1 < count {
+                        self.select_image(self.current + 1);
+                    } else if self.loop_enabled {
+                        self.select_image(0);
+                    } else if matches!(message, Message::SlideshowTick) {
+                        self.slideshow_active = false;
                     }
                 }
                 Task::none()
             }
             Message::Prev => {
                 if self.current > 0 {
-                    self.current -= 1;
-                    self.preload_adjacent();
-                    if !self.view_locked {
-                        self.fit_view();
-                    }
+                    self.select_image(self.current - 1);
+                } else if self.loop_enabled && !self.paths.is_empty() {
+                    self.select_image(self.paths.len() - 1);
                 }
                 Task::none()
             }
             Message::GoToFirst => {
-                if !self.paths.is_empty() {
-                    self.current = 0;
-                    self.preload_adjacent();
-                    if !self.view_locked {
-                        self.fit_view();
-                    }
-                }
+                self.select_image(0);
                 Task::none()
             }
             Message::GoToLast => {
-                if !self.paths.is_empty() {
-                    self.current = self.paths.len() - 1;
-                    self.preload_adjacent();
-                    if !self.view_locked {
-                        self.fit_view();
+                if let Some(last) = self.paths.len().checked_sub(1) {
+                    self.select_image(last);
+                }
+                Task::none()
+            }
+            Message::GoTo(index) => {
+                if index == 0 || index > self.paths.len() {
+                    self.error = Some(format!(
+                        "Image {index} is out of range (1..={})",
+                        self.paths.len()
+                    ));
+                } else {
+                    self.error = None;
+                    self.select_image(index - 1);
+                    if let Some(error) = self.failed_images.get(&self.current) {
+                        self.error = Some(error.clone());
                     }
                 }
                 Task::none()
             }
+            Message::ToggleLoop => {
+                self.loop_enabled = !self.loop_enabled;
+                Task::none()
+            }
+            Message::PollFiles => {
+                if let Some(path) = self.paths.get(self.current)
+                    && file_stamp(path) != self.current_stamp
+                {
+                    self.reload_current();
+                }
+                Task::none()
+            }
+            Message::Reload => {
+                self.reload_current();
+                Task::none()
+            }
             Message::ZoomIn => {
-                // Zoom is visual only via canvas transform - no cache invalidation
                 self.set_scale(self.scale * (1.0 + self.scale_step));
                 self.view_locked = true;
-                // No cache invalidation - image data unchanged
                 Task::none()
             }
             Message::ZoomOut => {
-                // Zoom is visual only via canvas transform - no cache invalidation
                 self.set_scale(self.scale / (1.0 + self.scale_step));
                 self.view_locked = true;
-                // No cache invalidation - image data unchanged
                 Task::none()
             }
             Message::ActualSize => {
@@ -435,9 +528,6 @@ impl App {
                 Task::none()
             }
             Message::Pan(dx, dy) => {
-                // Update visual pan offset from canvas drag
-                // Canvas sends raw screen pixel delta; keyboard sends 50 units per press
-                // Use raw values directly for natural mouse feel
                 self.pan_offset.0 += dx as f32;
                 self.pan_offset.1 += dy as f32;
                 self.clamp_current_pan();
@@ -456,8 +546,14 @@ impl App {
                 self.view_locked = true;
                 Task::none()
             }
-            Message::RotateCW => {
-                self.rotation = (self.rotation + 90) % 360;
+            Message::RotateCW | Message::RotateCCW => {
+                self.rotation = (self.rotation
+                    + if matches!(message, Message::RotateCW) {
+                        90
+                    } else {
+                        270
+                    })
+                    % 360;
                 self.invalidate_cache();
                 if !self.view_locked {
                     self.fit_view();
@@ -466,60 +562,38 @@ impl App {
                 }
                 Task::none()
             }
-            Message::RotateCCW => {
-                self.rotation = (self.rotation + 270) % 360;
-                self.invalidate_cache();
-                if !self.view_locked {
-                    self.fit_view();
+            Message::FlipHorizontal | Message::FlipVertical => {
+                if matches!(message, Message::FlipHorizontal) {
+                    self.flip_h = !self.flip_h;
                 } else {
-                    self.clamp_current_pan();
+                    self.flip_v = !self.flip_v;
                 }
-                Task::none()
-            }
-            Message::FlipHorizontal => {
-                self.flip_h = !self.flip_h;
-                self.invalidate_cache();
-                self.clamp_current_pan();
-                Task::none()
-            }
-            Message::FlipVertical => {
-                self.flip_v = !self.flip_v;
                 self.invalidate_cache();
                 self.clamp_current_pan();
                 Task::none()
             }
             Message::ResetTransform => {
-                self.scale = 1.0;
-                self.zoom_percent = 100;
-                self.pan_offset = (0.0, 0.0);
                 self.rotation = 0;
                 self.flip_h = false;
                 self.flip_v = false;
                 self.invalidate_cache();
+                self.view_locked = false;
+                self.fit_view();
                 Task::none()
             }
             Message::ToggleFullscreen => {
                 self.fullscreen = !self.fullscreen;
-                window::maximize(self.window_id, self.fullscreen)
+                Self::set_fullscreen(self.fullscreen)
             }
             Message::ToggleSlideshow => {
                 self.slideshow_active = !self.slideshow_active;
                 Task::none()
             }
             Message::AdjustSlideshowDelay(delta) => {
-                if self.slideshow_interval as i64 + delta >= 1 {
-                    self.slideshow_interval = (self.slideshow_interval as i64 + delta) as u64;
-                }
-                Task::none()
-            }
-            Message::SlideshowTick => {
-                if self.slideshow_active && !self.paths.is_empty() {
-                    self.current = (self.current + 1) % self.paths.len();
-                    self.preload_adjacent();
-                    if !self.view_locked {
-                        self.fit_view();
-                    }
-                }
+                self.slideshow_interval = self
+                    .slideshow_interval
+                    .saturating_add_signed(delta)
+                    .clamp(1, MAX_SLIDESHOW_INTERVAL_SECS);
                 Task::none()
             }
             Message::Close => iced::exit(),
@@ -530,17 +604,18 @@ impl App {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
-
-    use iced::window;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::{App, Message};
 
     fn app_with_image(image_size: (u32, u32)) -> App {
         App {
-            window_id: window::Id::unique(),
             paths: vec!["missing-image".to_owned()],
             current: 0,
             image_cache: HashMap::new(),
+            cache_stamps: HashMap::new(),
             fullscreen: false,
             slideshow_active: false,
             slideshow_interval: 5,
@@ -556,24 +631,60 @@ mod tests {
             flip_v: false,
             window_size: (800, 600),
             current_image_size: image_size,
+            loop_enabled: true,
+            error: None,
+            failed_images: HashMap::new(),
+            current_stamp: None,
+        }
+    }
+
+    struct Pictures(PathBuf);
+
+    impl Pictures {
+        fn new() -> Self {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let path = std::env::temp_dir().join(format!(
+                "lychee-core-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+
+        fn image(&self, name: &str, dimensions: (u32, u32)) -> String {
+            let path = self.0.join(name);
+            image::RgbaImage::from_pixel(
+                dimensions.0,
+                dimensions.1,
+                image::Rgba([20, 100, 150, 255]),
+            )
+            .save(&path)
+            .unwrap();
+            path.into_os_string().into_string().unwrap()
+        }
+    }
+
+    impl Drop for Pictures {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap();
         }
     }
 
     #[test]
-    fn empty_image_set_stays_open_without_panicking() {
+    fn empty_set_reports_goto_failure_and_stays_navigable() {
         let mut app = app_with_image((0, 0));
         app.paths.clear();
-
         let _ = app.update(Message::Next);
-        let _ = app.view();
+        let _ = app.update(Message::GoTo(1));
+        assert_eq!(app.current, 0);
+        assert!(app.error.as_deref().unwrap().contains("out of range"));
     }
 
     #[test]
     fn fit_view_allows_scales_below_the_interactive_floor() {
         let mut app = app_with_image((20_000, 15_000));
-
         app.fit_view();
-
         assert!((app.scale - 0.0376).abs() < f32::EPSILON);
         assert!(app.scale < app.min_scale);
     }
@@ -581,9 +692,95 @@ mod tests {
     #[test]
     fn keyboard_pan_keeps_part_of_the_image_visible() {
         let mut app = app_with_image((400, 300));
-
         let _ = app.update(Message::Pan(10_000, -10_000));
-
         assert_eq!(app.pan_offset, (600.0, -432.0));
+    }
+
+    #[test]
+    fn slideshow_delay_never_wraps_or_reaches_zero() {
+        let mut app = app_with_image((400, 300));
+        app.slideshow_interval = super::MAX_SLIDESHOW_INTERVAL_SECS;
+        let _ = app.update(Message::AdjustSlideshowDelay(i64::MAX));
+        assert_eq!(app.slideshow_interval, super::MAX_SLIDESHOW_INTERVAL_SECS);
+        let _ = app.update(Message::AdjustSlideshowDelay(i64::MIN));
+        assert_eq!(app.slideshow_interval, 1);
+    }
+
+    #[test]
+    fn loop_and_slideshow_respect_boundaries_and_reset_fit() {
+        let pictures = Pictures::new();
+        let mut app = app_with_image((0, 0));
+        app.paths = vec![
+            pictures.image("first.png", (400, 300)),
+            pictures.image("second.png", (1600, 1200)),
+        ];
+        app.reload_current();
+        assert_eq!(app.current_image_size, (400, 300));
+        let _ = app.update(Message::ToggleLoop);
+        let _ = app.update(Message::Prev);
+        assert_eq!(app.current, 0);
+        // The next image was preloaded; navigation must not show stale pixels.
+        pictures.image("second.png", (1800, 1200));
+        let _ = app.update(Message::Next);
+        assert_eq!(app.current_image_size, (1800, 1200));
+        assert!(app.scale < 1.0);
+        let _ = app.update(Message::ToggleSlideshow);
+        let _ = app.update(Message::SlideshowTick);
+        assert_eq!(app.current, 1);
+        assert!(!app.slideshow_active);
+        let _ = app.update(Message::ToggleLoop);
+        let _ = app.update(Message::Prev);
+        let _ = app.update(Message::Prev);
+        assert_eq!(app.current, 1);
+    }
+
+    #[test]
+    fn modified_file_reloads_and_decode_errors_recover() {
+        let pictures = Pictures::new();
+        let mut app = app_with_image((0, 0));
+        app.paths = vec![pictures.image("changing.png", (10, 10))];
+        app.reload_current();
+        assert_eq!(app.current_image_size, (10, 10));
+        pictures.image("changing.png", (30, 20));
+        let _ = app.update(Message::PollFiles);
+        assert_eq!(app.current_image_size, (30, 20));
+        fs::write(&app.paths[0], b"not an image").unwrap();
+        let _ = app.update(Message::PollFiles);
+        assert!(app.failed_images.contains_key(&0));
+        pictures.image("changing.png", (25, 15));
+        let _ = app.update(Message::PollFiles);
+        assert_eq!(app.current_image_size, (25, 15));
+        assert!(!app.failed_images.contains_key(&0));
+    }
+
+    #[test]
+    fn still_image_rotation_preserves_dimensions() {
+        let pictures = Pictures::new();
+        let mut app = app_with_image((0, 0));
+        app.paths = vec![pictures.image("still.png", (3, 5))];
+        app.reload_current();
+        assert_eq!(app.current_image_size, (3, 5));
+        let _ = app.update(Message::RotateCW);
+        assert_eq!(app.current_image_size, (5, 3));
+    }
+
+    #[test]
+    fn navigation_keeps_only_current_and_adjacent_images_cached() {
+        let pictures = Pictures::new();
+        let mut app = app_with_image((0, 0));
+        app.paths = (0..6)
+            .map(|index| pictures.image(&format!("{index}.png"), (4, 4)))
+            .collect();
+        app.reload_current();
+
+        for index in 1..app.paths.len() {
+            let _ = app.update(Message::Next);
+            assert_eq!(app.current, index);
+            assert!(
+                app.image_cache
+                    .keys()
+                    .all(|(cached, ..)| cached.abs_diff(index) <= 1)
+            );
+        }
     }
 }

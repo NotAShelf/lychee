@@ -14,6 +14,7 @@ pub fn handle_key_event(
             match c.as_str() {
                 "R" => return Some(Message::RotateCCW),
                 "F" => return Some(Message::FlipVertical),
+                "L" => return Some(Message::ToggleLoop),
                 "0" => return Some(Message::ResetTransform),
                 _ => {}
             }

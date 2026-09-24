@@ -13,9 +13,9 @@ lychee-img     = { path = "./crates/lychee-img", version = "1.0.0" }
 lychee-core    = { path = "./crates/lychee-core", version = "1.0.0" }
 lychee-widgets = { path = "./crates/lychee-widgets", version = "1.0.0" }
 
-pound = "0.1.6"
-misstep = { version = "0.3.0", features = ["color", "panic-hook", "pretty"] }
-iced = { version = "0.14.0", features = ["image", "wayland", "smol", "canvas"] }
+pound         = "0.1.6"
+misstep       = { version = "0.3.0", features = ["color", "panic-hook", "pretty"] }
+iced          = { version = "0.14.0", features = ["image", "wayland", "smol", "canvas"] }
 iced_graphics = "0.14.0"
 image         = "0.25.10"
 

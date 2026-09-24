@@ -14,6 +14,22 @@ pub struct Args {
     /// Slideshow interval in seconds.
     #[pound(long, default = "5")]
     pub slideshow: u64,
+
+    /// Include images from subdirectories.
+    #[pound(short, long)]
+    pub recursive: bool,
+
+    /// Stop at the end of the image list rather than wrapping.
+    #[pound(long)]
+    pub no_loop: bool,
+
+    /// Initial window width in pixels.
+    #[pound(long, default = "800", min = "1")]
+    pub width: u32,
+
+    /// Initial window height in pixels.
+    #[pound(long, default = "600", min = "1")]
+    pub height: u32,
 }
 
 #[cfg(test)]
@@ -24,5 +40,38 @@ mod tests {
     #[test]
     fn requires_at_least_one_path() {
         assert!(Args::try_parse_from([]).is_err());
+    }
+
+    #[test]
+    fn parses_viewer_options() {
+        let custom = Args::try_parse_from([
+            "--recursive",
+            "--no-loop",
+            "--width",
+            "1024",
+            "--height",
+            "768",
+            "--fullscreen",
+            "--slideshow",
+            "7",
+            "a.png",
+            "b.png",
+        ])
+        .unwrap();
+        assert_eq!(custom.paths, ["a.png", "b.png"]);
+        assert!(custom.fullscreen);
+        assert_eq!(custom.slideshow, 7);
+        assert!(custom.recursive && custom.no_loop);
+        assert_eq!((custom.width, custom.height), (1024, 768));
+    }
+
+    #[test]
+    fn rejects_invalid_dimensions_and_missing_option_values() {
+        for args in [
+            vec!["--width", "0", "photo.png"],
+            vec!["--height", "oops", "photo.png"],
+        ] {
+            assert!(Args::try_parse_from(args).is_err());
+        }
     }
 }
