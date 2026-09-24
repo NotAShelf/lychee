@@ -130,7 +130,7 @@ and `close`, for example `{"command":"goto","index":2}`.
 
 ## Supported Image Formats
 
-Lychee loads raster formats supported by the enabled [Image crate] decoders,
+Lychee loads raster formats supported by the enabled [Image] crate decoders,
 including PNG, JPEG, WebP, TIFF, AVIF, BMP, QOI, and animated GIF. SVG is not
 decoded. Unsupported files are skipped during directory discovery; unreadable
 images are reported in the viewer.
